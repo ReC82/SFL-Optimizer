@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pip install *)",
+      "Bash(python -c ' *)",
+      "WebFetch(domain:sfl.world)",
+      "Bash(curl -s -A 'Mozilla/5.0 \\(X11; Linux x86_64\\) AppleWebKit/537.36' https://sfl.world/api/v1/prices)",
+      "Bash(curl -s -o /dev/null -w '%{http_code}' -A Mozilla/5.0 https://sfl.world/api/v1/__TRACKED_VAR__)",
+      "Bash(curl -s -A 'Mozilla/5.0 \\(X11; Linux x86_64\\) AppleWebKit/537.36' https://sfl.world/api/v1.1/exchange)",
+      "Bash(curl -s -A 'Mozilla/5.0 \\(X11; Linux x86_64\\) AppleWebKit/537.36' https://sfl.world/api/v1/land/147571)"
+    ]
+  }
+}

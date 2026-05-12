@@ -1,0 +1,197 @@
+{% extends "base.html" %}
+{% block title %}Suivi des prix P2P – SFL Optimizer{% endblock %}
+
+{% block content %}
+
+<div class="page-header">
+  <h1>📈 Suivi des prix P2P</h1>
+  <a href="{{ url_for('index') }}" class="btn btn--secondary">← Accueil</a>
+</div>
+
+<p class="hint" style="margin-bottom:1.5rem">
+  Les prix sont importés automatiquement depuis tes annonces lors de chaque analyse de ferme.
+  Tu peux aussi en ajouter manuellement. Les prix enregistrés permettent de savoir
+  <strong>quand il est rentable de vendre</strong> un item sur le marché P2P.
+</p>
+
+<div class="detail-grid" style="margin-bottom:2rem">
+
+  {# ── Formulaire ajout manuel ── #}
+  <div class="card">
+    <h2>➕ Ajouter un prix manuellement</h2>
+    <form action="{{ url_for('prices_add') }}" method="POST" style="margin-top:1rem">
+      <div class="form-group">
+        <label>Item</label>
+        <input type="text" name="item_name" placeholder="ex: Egg, Sunflower, Wood…"
+               value="{{ item_filter }}" list="item-suggestions" required />
+        <datalist id="item-suggestions">
+          {% for name in tracked %}<option value="{{ name }}">{% endfor %}
+        </datalist>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>Quantité</label>
+          <input type="number" name="quantity" value="1" min="0.001" step="any" required />
+        </div>
+        <div class="form-group">
+          <label>Prix total (SFL)</label>
+          <input type="number" name="total_sfl" placeholder="0.0000" min="0" step="any" required />
+        </div>
+      </div>
+      <button type="submit" class="btn btn--primary" style="margin-top:.5rem">Enregistrer</button>
+    </form>
+  </div>
+
+  {# ── Filtre par item ── #}
+  <div class="card">
+    <h2>🔍 Voir l'historique d'un item</h2>
+    <form action="{{ url_for('prices') }}" method="GET" style="margin-top:1rem">
+      <div class="form-group">
+        <label>Item</label>
+        <input type="text" name="item" placeholder="ex: Egg" value="{{ item_filter }}"
+               list="item-suggestions2" />
+        <datalist id="item-suggestions2">
+          {% for name in tracked %}<option value="{{ name }}">{% endfor %}
+        </datalist>
+      </div>
+      <button type="submit" class="btn btn--primary" style="margin-top:.5rem">Afficher</button>
+      {% if item_filter %}
+        <a href="{{ url_for('prices') }}" class="btn btn--secondary" style="margin-top:.5rem">Tout voir</a>
+      {% endif %}
+    </form>
+  </div>
+
+</div>
+
+{# ── Historique d'un item spécifique ── #}
+{% if item_filter and history %}
+<section class="card" style="margin-bottom:2rem">
+  <h2>📊 Historique : {{ item_filter }} ({{ history | length }} entrées)</h2>
+
+  {% set prices_list = history | map(attribute='price_per_unit') | list %}
+  {% set min_p = prices_list | min %}
+  {% set max_p = prices_list | max %}
+  {% set avg_p = (prices_list | sum) / (prices_list | length) %}
+  {% set last_p = history[0].price_per_unit %}
+
+  <div class="stats-grid" style="margin:1rem 0">
+    <div class="stat-card">
+      <div class="stat-label">Dernier prix</div>
+      <div class="stat-value">{{ "%.4f"|format(last_p) }} <span class="stat-unit">SFL</span></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Moy. 90j</div>
+      <div class="stat-value">{{ "%.4f"|format(avg_p) }} <span class="stat-unit">SFL</span></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Min 90j</div>
+      <div class="stat-value">{{ "%.4f"|format(min_p) }} <span class="stat-unit">SFL</span></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Max 90j</div>
+      <div class="stat-value">{{ "%.4f"|format(max_p) }} <span class="stat-unit">SFL</span></div>
+    </div>
+  </div>
+
+  {# Sparkline texte (barre ASCII proportionnelle) #}
+  <div class="sparkline-wrap">
+    <div class="sparkline-label">Évolution (du plus ancien au plus récent)</div>
+    <div class="sparkline">
+      {% set sorted_h = history | reverse | list %}
+      {% for entry in sorted_h %}
+        {% if max_p > min_p %}
+          {% set pct = ((entry.price_per_unit - min_p) / (max_p - min_p) * 100) | int %}
+        {% else %}
+          {% set pct = 50 %}
+        {% endif %}
+        <div class="spark-bar" style="height:{{ [pct, 4] | max }}%"
+             title="{{ entry.recorded_at[:10] }}: {{ '%.4f'|format(entry.price_per_unit) }} SFL"></div>
+      {% endfor %}
+    </div>
+    <div class="sparkline-axis">
+      <span>{{ "%.4f"|format(min_p) }}</span>
+      <span>{{ "%.4f"|format(max_p) }}</span>
+    </div>
+  </div>
+
+  <table class="data-table price-history-table" style="margin-top:1rem">
+    <thead>
+      <tr>
+        <th>Date</th>
+        <th class="num">Qté</th>
+        <th class="num">Total SFL</th>
+        <th class="num">Prix/unité</th>
+        <th>Source</th>
+        <th>vs Moy</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for entry in history %}
+      <tr>
+        <td>{{ entry.recorded_at[:16] | replace("T"," ") }}</td>
+        <td class="num">{{ entry.quantity | int if entry.quantity == entry.quantity | int else "%.2f"|format(entry.quantity) }}</td>
+        <td class="num">{{ "%.4f"|format(entry.total_sfl) }}</td>
+        <td class="num"><strong>{{ "%.4f"|format(entry.price_per_unit) }}</strong></td>
+        <td><span class="source-badge source-{{ entry.source }}">{{ entry.source | replace('_',' ') }}</span></td>
+        <td>
+          {% set diff_pct = ((entry.price_per_unit - avg_p) / avg_p * 100) if avg_p > 0 else 0 %}
+          <span class="trend {% if diff_pct > 5 %}trend--up{% elif diff_pct < -5 %}trend--down{% else %}trend--flat{% endif %}">
+            {% if diff_pct > 0 %}+{% endif %}{{ "%.1f"|format(diff_pct) }}%
+          </span>
+        </td>
+        <td>
+          <form action="{{ url_for('prices_delete', record_id=entry.id) }}" method="POST"
+                onsubmit="return confirm('Supprimer cette entrée ?')">
+            <button type="submit" class="btn-delete" title="Supprimer">✕</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% elif item_filter %}
+  <div class="alert alert-info">Aucun prix enregistré pour « {{ item_filter }} ».</div>
+{% endif %}
+
+{# ── Vue d'ensemble de tous les items suivis ── #}
+<section class="card">
+  <h2>📋 Derniers prix connus ({{ latest | length }} items)</h2>
+  {% if latest %}
+  <table class="data-table" style="margin-top:.8rem">
+    <thead>
+      <tr>
+        <th>Item</th>
+        <th class="num">Dernier prix/u</th>
+        <th class="num">Moy 7j</th>
+        <th class="num">Min 7j</th>
+        <th class="num">Max 7j</th>
+        <th class="num">Obs.</th>
+        <th>Dernière MAJ</th>
+        <th>Source</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for name, data in latest.items() | sort %}
+      <tr>
+        <td>
+          <a href="{{ url_for('prices', item=name) }}" class="item-link">{{ name }}</a>
+        </td>
+        <td class="num"><strong>{{ "%.4f"|format(data.latest_price) }}</strong></td>
+        <td class="num">{{ "%.4f"|format(data.avg_7d) if data.avg_7d else "—" }}</td>
+        <td class="num">{{ "%.4f"|format(data.min_7d) if data.min_7d else "—" }}</td>
+        <td class="num">{{ "%.4f"|format(data.max_7d) if data.max_7d else "—" }}</td>
+        <td class="num">{{ data.observations or 1 }}</td>
+        <td>{{ data.last_seen[:10] if data.last_seen else "—" }}</td>
+        <td><span class="source-badge source-{{ data.source }}">{{ data.source | replace('_',' ') }}</span></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+    <p class="empty-state">Aucun prix enregistré. Analyse une ferme ou ajoute des prix manuellement.</p>
+  {% endif %}
+</section>
+
+{% endblock %}

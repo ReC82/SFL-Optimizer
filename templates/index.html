@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+
+{% block title %}SFL Optimizer – Analyze your farm{% endblock %}
+
+{% block content %}
+<section class="hero">
+  <h1>Sunflower Land Farm Optimizer</h1>
+  <p class="hero-sub">
+    Enter your Farm ID to get a detailed analysis and actionable recommendations
+    to make your farm more profitable.
+  </p>
+</section>
+
+<div class="card card--center">
+  <form action="{{ url_for('analyze') }}" method="POST" class="farm-form">
+    <label for="farm_id">Farm ID</label>
+    <div class="input-row">
+      <input
+        type="number"
+        id="farm_id"
+        name="farm_id"
+        placeholder="e.g. 120"
+        min="1"
+        required
+        autofocus
+      />
+      <button type="submit" class="btn btn--primary">Analyze</button>
+    </div>
+    <p class="hint">
+      Your Farm ID appears in the Sunflower Land URL when you visit your farm
+      (e.g. <code>/#/</code> → the number shown in-game).
+    </p>
+  </form>
+</div>
+
+<div class="features">
+  <div class="feature-card">
+    <div class="feature-icon">📊</div>
+    <h3>Full Farm Overview</h3>
+    <p>Resources, buildings, collectibles, inventory, and Bumpkin stats at a glance.</p>
+  </div>
+  <div class="feature-card">
+    <div class="feature-icon">💡</div>
+    <h3>Smart Recommendations</h3>
+    <p>Actionable tips tailored to your farm's current state.</p>
+  </div>
+  <div class="feature-card">
+    <div class="feature-icon">🔒</div>
+    <h3>Read-Only</h3>
+    <p>Uses the official public Offchain API. No wallet or private key needed.</p>
+  </div>
+</div>
+{% endblock %}

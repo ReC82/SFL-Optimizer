@@ -1,0 +1,1217 @@
+{% extends "base.html" %}
+
+{% block main_class %}container container--wide{% endblock %}
+
+{% block title %}Farm #{{ farm_id }} – SFL Optimizer{% endblock %}
+
+{% block content %}
+
+{# ── Page header ── #}
+<div class="page-header">
+  <div>
+    <h1>Farm <span class="highlight">#{{ analysis.meta.farm_id }}</span></h1>
+    {% if analysis.meta.nft_id %}
+      <span class="badge">NFT #{{ analysis.meta.nft_id }}</span>
+    {% endif %}
+    <span class="badge badge--island">{{ analysis.meta.island_type | title }} Island</span>
+  </div>
+  <a href="{{ url_for('index') }}" class="btn btn--secondary">← Autre ferme</a>
+</div>
+
+{# ── Key stats ── #}
+<div class="stats-grid">
+  <div class="stat-card">
+    <div class="stat-label">SFL Balance</div>
+    <div class="stat-value">{{ "%.4f"|format(analysis.meta.sfl_balance) }} <span class="stat-unit">SFL</span></div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Coins</div>
+    <div class="stat-value">{{ analysis.meta.coins | int if analysis.meta.coins else 0 }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Bâtiments</div>
+    <div class="stat-value">{{ analysis.buildings | length }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Collectibles</div>
+    <div class="stat-value">{{ analysis.collectibles | length }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="stat-label">Animaux</div>
+    <div class="stat-value">{{ analysis.animals.values() | sum(attribute='count') }}</div>
+  </div>
+</div>
+
+{# ── Tab navigation ── #}
+<div class="tabs">
+  <button class="tab-btn active" data-tab="recommendations">
+    Recommandations
+    {% set total_recs = recommendations | length %}
+    {% if total_recs > 0 %}<span class="badge badge--count">{{ total_recs }}</span>{% endif %}
+  </button>
+  <button class="tab-btn" data-tab="profitability">💰 Rentabilité</button>
+  <button class="tab-btn" data-tab="boosts">
+    🚀 Boosts
+    {% if boost_analysis.summary %}
+      <span class="badge">{{ boost_analysis.summary.total_active }}</span>
+    {% endif %}
+  </button>
+  <button class="tab-btn" data-tab="stock">
+    💎 Stock & Restock
+    {% if stock_analysis.summary.recommendation %}
+      <span class="badge badge--warn">!</span>
+    {% endif %}
+  </button>
+  <button class="tab-btn" data-tab="deliveries">
+    📦 Livraisons
+    {% set fulfillable = analysis.deliveries | selectattr("can_fulfill") | list %}
+    {% if fulfillable %}<span class="badge badge--count">{{ fulfillable | length }}</span>{% endif %}
+  </button>
+  <button class="tab-btn" data-tab="animals">Animaux</button>
+  <button class="tab-btn" data-tab="crops">Cultures & Ressources</button>
+  <button class="tab-btn" data-tab="buildings">Bâtiments & NFTs</button>
+  <button class="tab-btn" data-tab="inventory">Inventaire</button>
+  <button class="tab-btn" data-tab="bumpkin">Bumpkin</button>
+  <button class="tab-btn" data-tab="rawapi">🔍 API Raw</button>
+</div>
+
+{# ════════════════════════════════════════════════════════════
+   TAB: PROFITABILITY
+   ════════════════════════════════════════════════════════════ #}
+<div class="tab-panel" id="tab-profitability">
+
+  {# ── Source info banner ── #}
+  <div class="p2p-source-bar">
+    {% if sflworld_error %}
+      <span class="source-warn">⚠️ SFL.world indisponible ({{ sflworld_error }}) — prix du cache local utilisés.</span>
+    {% elif sflworld_age is not none %}
+      <span class="source-ok">✅ Prix SFL.world en direct
+        (mise à jour il y a {{ (sflworld_age / 60) | int }}min)</span>
+    {% endif %}
+    <span class="restock-info">
+      Restock seeds : <strong>{{ profitability.restock_gems_seeds }} 💎</strong> &nbsp;|&nbsp;
+      Restock outils : <strong>{{ profitability.restock_gems_tools }} 💎</strong>
+      {% if profitability.gem_value_sfl %}
+        &nbsp;(1💎 = {{ "%.4f"|format(profitability.gem_value_sfl) }} SFL)
+      {% else %}
+        &nbsp;<a href="{{ url_for('index') }}" class="hint-link">→ Configurer GEM_VALUE_SFL dans .env</a>
+      {% endif %}
+    </span>
+    {% if profitability.speed_reduction_pct > 0 %}
+    <span class="speed-info">
+      ⚡ Réduction durée :
+      <strong>−{{ profitability.speed_reduction_pct }}%</strong>
+      &nbsp;
+      {% for s in speed_breakdown %}
+        <span class="speed-src">{{ s.name }} −{{ s.amount }}%</span>
+      {% endfor %}
+    </span>
+    {% endif %}
+    <span class="tax-note">Prix P2P : taxe −10% incluse dans les profits</span>
+    <a href="{{ url_for('prices') }}" class="hint-link">📈 Historique des prix →</a>
+  </div>
+
+  {# ── Reusable macro ── #}
+  {% macro profit_row(row) %}
+  <tr class="{% if row.in_inventory > 0 %}row--owned{% endif %}{% if row.boosted_yield %} row--boosted{% endif %}">
+    <td>
+      <span class="item-name">{{ row.name }}</span>
+      {% if row.in_inventory > 0 %}
+        <span class="badge badge--inv" title="{{ row.in_inventory }} en inventaire">{{ row.in_inventory | int }}</span>
+      {% endif %}
+      {% if row.seed_stock > 0 %}
+        <span class="badge badge--stock" title="{{ row.seed_stock }} seeds en stock">🌱{{ row.seed_stock }}</span>
+      {% endif %}
+    </td>
+    {# Duration: show effective time if speed boost active #}
+    <td class="num">
+      {{ row.grow_time_label }}
+      {% if row.effective_grow_label %}
+        <br><span class="sub-val val--ok">→ {{ row.effective_grow_label }}</span>
+      {% endif %}
+    </td>
+    {# Cycles per day #}
+    <td class="num">
+      {% if row.cycles_per_day %}{{ row.cycles_per_day }}{% else %}—{% endif %}
+    </td>
+    <td class="num">{{ "%.4f"|format(row.seed_cost_sfl) }}</td>
+    {# Gem cost per seed #}
+    <td class="num gem-col">
+      {{ "%.3f"|format(row.gems_per_seed) }}💎
+      {% if profitability.gem_value_sfl %}
+        <br><span class="sub-val">{{ "%.5f"|format(row.gems_per_seed * profitability.gem_value_sfl) }} SFL</span>
+      {% endif %}
+    </td>
+    {# P2P price + profits #}
+    {% if row.p2p_price %}
+    <td class="num highlight-p2p">{{ "%.5f"|format(row.p2p_price) }}</td>
+    <td class="num highlight-p2p {% if row.p2p_profit > 0 %}val--pos{% else %}val--neg{% endif %}">
+      {% if row.boosted_profit is not none %}
+        <strong>{{ "%.4f"|format(row.boosted_profit) }}</strong>
+        <br><span class="sub-val muted">base: {{ "%.4f"|format(row.p2p_profit) }}</span>
+      {% else %}
+        {{ "%.4f"|format(row.p2p_profit) }}
+      {% endif %}
+    </td>
+    <td class="num highlight-p2p {% if (row.boosted_roi_pct or row.p2p_roi_pct) >= 40 %}val--pos{% elif (row.boosted_roi_pct or row.p2p_roi_pct) >= 10 %}val--ok{% else %}val--neg{% endif %}">
+      {% if row.boosted_roi_pct is not none %}
+        <strong>{{ row.boosted_roi_pct }}%</strong>
+        <br><span class="sub-val muted">{{ row.p2p_roi_pct }}%</span>
+      {% else %}
+        {{ row.p2p_roi_pct }}%
+      {% endif %}
+    </td>
+    {# SFL/jour #}
+    <td class="num highlight-p2p">
+      {% set spd = row.boosted_sfl_per_day if row.boosted_sfl_per_day is not none else row.p2p_sfl_per_day %}
+      {% if spd is not none %}
+        <strong>{{ "%.3f"|format(spd) }}</strong>
+        {% if row.boosted_sfl_per_day is not none and row.p2p_sfl_per_day is not none %}
+          <br><span class="sub-val muted">{{ "%.3f"|format(row.p2p_sfl_per_day) }}</span>
+        {% endif %}
+      {% else %}—{% endif %}
+    </td>
+    {# True profit (P2P - gems) #}
+    {% if row.true_profit is not none %}
+    <td class="num true-col {% if row.true_profit > 0 %}val--pos{% else %}val--neg{% endif %}">
+      {% if row.boosted_true_profit is not none %}
+        <strong>{{ "%.4f"|format(row.boosted_true_profit) }}</strong>
+        <br><span class="sub-val muted">{{ "%.4f"|format(row.true_profit) }}</span>
+      {% else %}
+        {{ "%.4f"|format(row.true_profit) }}
+      {% endif %}
+      <br><span class="sub-val">ROI {{ row.true_roi_pct }}%</span>
+    </td>
+    {% else %}
+    <td class="num true-col muted">—</td>
+    {% endif %}
+    {% else %}
+    <td class="num muted highlight-p2p" colspan="6">pas de données P2P</td>
+    {% endif %}
+    {# Break-even #}
+    <td class="num">
+      {% if row.break_even_harvests %}{{ row.break_even_harvests }} récolt.{% else %}—{% endif %}
+    </td>
+    <td>
+      <span class="verdict verdict--{{ row.verdict }}">
+        {% if row.verdict == 'good' %}✅ Bon
+        {% elif row.verdict == 'ok' %}🟡 Moyen
+        {% else %}🔴 Faible{% endif %}
+      </span>
+    </td>
+  </tr>
+  {% endmacro %}
+
+  {% set crop_thead %}
+  <tr>
+    <th>Item</th>
+    <th class="num">Durée{% if profitability.speed_reduction_pct > 0 %}<br><span style="font-weight:400;font-size:.75em">→ effective</span>{% endif %}</th>
+    <th class="num">Cycles/j</th>
+    <th class="num">Coût seed</th>
+    <th class="num gem-col">💎/seed</th>
+    <th class="num highlight-p2p">P2P /u</th>
+    <th class="num highlight-p2p">Profit/récolte<br><span style="font-weight:400;font-size:.75em">boosté / base</span></th>
+    <th class="num highlight-p2p">ROI</th>
+    <th class="num highlight-p2p">SFL/jour<br><span style="font-weight:400;font-size:.75em">(net −10% taxe)</span></th>
+    <th class="num true-col">Vrai profit<br><span style="font-weight:400;font-size:.75em">(net − 💎)</span></th>
+    <th class="num">Break-even</th>
+    <th>Verdict</th>
+  </tr>
+  {% endset %}
+
+  {# ── Crops ── #}
+  <h3 class="section-sub-title">🌾 Cultures</h3>
+  <div class="table-scroll">
+  <table class="data-table profit-table">
+    <thead>{{ crop_thead }}</thead>
+    <tbody>
+      {% for row in profitability.crops %}{{ profit_row(row) }}{% endfor %}
+    </tbody>
+  </table>
+  </div>
+
+  {# ── Fruits ── #}
+  <h3 class="section-sub-title" style="margin-top:1.5rem">🍎 Fruits</h3>
+  <div class="table-scroll">
+  <table class="data-table profit-table">
+    <thead>{{ crop_thead }}</thead>
+    <tbody>
+      {% for row in profitability.fruits %}{{ profit_row(row) }}{% endfor %}
+    </tbody>
+  </table>
+  </div>
+
+  {# ── Resources ── #}
+  <h3 class="section-sub-title" style="margin-top:1.5rem">⛏️ Ressources & Animaux</h3>
+  <div class="table-scroll">
+  <table class="data-table profit-table">
+    <thead>
+      <tr>
+        <th>Item</th>
+        <th>Outil</th>
+        <th class="num">Coût outil</th>
+        <th class="num">Rendement</th>
+        <th class="num gem-col">💎/outil</th>
+        <th class="num highlight-p2p">P2P /u</th>
+        <th class="num highlight-p2p">Profit P2P<br><span style="font-weight:400;font-size:.75em">(−10% taxe)</span></th>
+        <th class="num highlight-p2p">ROI P2P</th>
+        <th class="num true-col">Vrai profit</th>
+        <th>Verdict</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in profitability.resources %}
+      <tr class="{% if row.in_inventory > 0 %}row--owned{% endif %}{% if row.boosted_yield %} row--boosted{% endif %}">
+        <td>
+          <span class="item-name">{{ row.name }}</span>
+          {% if row.in_inventory > 0 %}
+            <span class="badge badge--inv">{{ row.in_inventory | int }}</span>
+          {% endif %}
+        </td>
+        <td>{{ row.tool }}</td>
+        <td class="num">{{ "%.2f"|format(row.tool_cost_sfl) }}</td>
+        <td class="num">
+          {% if row.boosted_yield %}
+            <strong>× {{ row.boosted_yield }}</strong>
+            <br><span class="sub-val muted">× {{ row.avg_yield }}</span>
+          {% else %}
+            × {{ row.avg_yield }}
+          {% endif %}
+        </td>
+        <td class="num gem-col">
+          {% if row.restock_tool %}
+            {{ "%.3f"|format(row.gems_per_tool) }}💎
+          {% else %}—{% endif %}
+        </td>
+        {% if row.p2p_price %}
+        <td class="num highlight-p2p">{{ "%.5f"|format(row.p2p_price) }}</td>
+        <td class="num highlight-p2p {% if (row.boosted_profit or row.p2p_profit) > 0 %}val--pos{% else %}val--neg{% endif %}">
+          {% if row.boosted_profit is not none %}
+            <strong>{{ "%.4f"|format(row.boosted_profit) }}</strong>
+            <br><span class="sub-val muted">{{ "%.4f"|format(row.p2p_profit) }}</span>
+          {% else %}
+            {{ "%.4f"|format(row.p2p_profit) }}
+          {% endif %}
+        </td>
+        <td class="num highlight-p2p {% if (row.boosted_roi_pct or row.p2p_roi_pct) >= 40 %}val--pos{% elif (row.boosted_roi_pct or row.p2p_roi_pct) >= 0 %}val--ok{% else %}val--neg{% endif %}">
+          {% if row.boosted_roi_pct is not none %}
+            <strong>{{ row.boosted_roi_pct }}%</strong>
+            <br><span class="sub-val muted">{{ row.p2p_roi_pct }}%</span>
+          {% else %}
+            {{ row.p2p_roi_pct }}%
+          {% endif %}
+        </td>
+        <td class="num true-col {% if row.true_profit is not none and (row.boosted_true_profit or row.true_profit) > 0 %}val--pos{% elif row.true_profit is not none %}val--neg{% endif %}">
+          {% if row.boosted_true_profit is not none %}
+            <strong>{{ "%.4f"|format(row.boosted_true_profit) }}</strong>
+            <br><span class="sub-val muted">{{ "%.4f"|format(row.true_profit) }}</span>
+          {% elif row.true_profit is not none %}
+            {{ "%.4f"|format(row.true_profit) }}
+          {% else %}—{% endif %}
+        </td>
+        {% else %}
+        <td class="num muted highlight-p2p" colspan="4">pas de données P2P</td>
+        {% endif %}
+        <td><span class="verdict verdict--{{ row.verdict }}">
+          {% if row.verdict == 'good' %}✅ Bon{% elif row.verdict == 'ok' %}🟡 Moyen{% else %}🔴 Faible{% endif %}
+        </span></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+
+</div>
+
+{# ════════════════════════════════════════════════════════════
+   TAB: BOOSTS
+   ════════════════════════════════════════════════════════════ #}
+<div class="tab-panel" id="tab-boosts">
+{% if boost_analysis %}
+  {% set summary = boost_analysis.summary %}
+
+  {# ── Gem & exchange info ── #}
+  {% if exchange %}
+  <div class="p2p-source-bar" style="margin-bottom:1.2rem">
+    <span>💎 Prix gems (bundle 100) :
+      <strong>{{ "%.4f"|format(exchange.gem_value_sfl) }} SFL</strong> /gem
+      = <strong>${{ "%.4f"|format(100 * exchange.gem_bundles[0].usd / 100) }}</strong> USD
+    </span>
+    <span>|</span>
+    <span>1 SFL = <strong>${{ "%.5f"|format(exchange.sfl_usd) }}</strong></span>
+    {% for b in exchange.gem_bundles %}
+    <span class="gem-bundle">{{ b.gems }}💎 = ${{ b.usd }} ({{ "%.4f"|format(b.sfl_per_gem) }} SFL/💎)</span>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {# ── Multiplicateurs de rendement ── #}
+  {% if land_data %}
+  <section class="card" style="margin-bottom:1.5rem">
+    <h2>📊 Multiplicateurs de rendement (boosts AOE inclus)</h2>
+    <p class="hint" style="margin:.4rem 0 .8rem">
+      Calculés par SFL.world pour cette ferme spécifique.
+      <code>avg</code> = rendement moyen sur tous les plots (tient compte de la portée AOE).
+    </p>
+    <div class="detail-grid">
+      {% for category, items in land_data.items() %}
+      {% if items %}
+      <div>
+        <h3 class="section-sub-title">{{ category | title }}</h3>
+        <table class="data-table">
+          <thead><tr><th>Item</th><th class="num">Min</th><th class="num">Avg</th><th class="num">Max</th></tr></thead>
+          <tbody>
+            {% for item, mults in items.items() %}
+            {% if mults is mapping %}
+            <tr class="{% if mults.avg > 1.5 %}row--boosted{% endif %}">
+              <td>{{ item | title }}</td>
+              <td class="num {% if mults.min > 1 %}val--ok{% endif %}">{{ "%.2f"|format(mults.min) }}×</td>
+              <td class="num {% if mults.avg > 2 %}val--pos{% elif mults.avg > 1 %}val--ok{% endif %}">
+                <strong>{{ "%.3f"|format(mults.avg) }}×</strong>
+              </td>
+              <td class="num {% if mults.max > 3 %}val--pos{% elif mults.max > 1 %}val--ok{% endif %}">{{ "%.2f"|format(mults.max) }}×</td>
+            </tr>
+            {% endif %}
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  {# ── Boosts actifs ── #}
+  <div class="detail-grid">
+
+    <section class="card">
+      <h2>✅ Collectibles actifs avec boost ({{ boost_analysis.active_collectibles | length }})</h2>
+      {% if boost_analysis.active_collectibles %}
+      <table class="data-table" style="margin-top:.6rem">
+        <thead><tr><th>NFT</th><th>Boost</th><th class="num">Qté</th><th class="num">Floor</th></tr></thead>
+        <tbody>
+          {% for nft in boost_analysis.active_collectibles %}
+          <tr>
+            <td><strong>{{ nft.name }}</strong></td>
+            <td><span class="boost-text">{{ nft.boost_text | replace('\n', ' · ') }}</span></td>
+            <td class="num">{{ nft.count }}</td>
+            <td class="num">{{ "%.3f"|format(nft.floor) }} SFL</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+        <p class="empty-state">Aucun collectible avec boost posé sur cette ferme.</p>
+      {% endif %}
+    </section>
+
+    <section class="card">
+      <h2>👕 Wearables avec boost ({{ boost_analysis.active_wearables | length }})</h2>
+      {% if boost_analysis.active_wearables %}
+      <table class="data-table" style="margin-top:.6rem">
+        <thead><tr><th>Wearable</th><th>Boost</th><th>Slot</th><th>Porteur</th></tr></thead>
+        <tbody>
+          {% for w in boost_analysis.active_wearables %}
+          <tr>
+            <td><strong>{{ w.name }}</strong></td>
+            <td><span class="boost-text">{{ w.boost_text | replace('\n', ' · ') }}</span></td>
+            <td><span class="muted">{{ w.slot }}</span></td>
+            <td>
+              {% if w.farmhand %}
+                <span class="farmhand-tag">Farmhand {{ w.farmhand }}</span>
+              {% else %}
+                <span class="muted">Bumpkin</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+        <p class="empty-state">Aucun wearable avec boost équipé.</p>
+      {% endif %}
+    </section>
+
+  </div>
+
+  {# ── Farmhands ── #}
+  {% if boost_analysis.active_farmhands %}
+  <section class="card" style="margin-top:1.5rem">
+    <h2>👷 Farmhands ({{ boost_analysis.active_farmhands | length }})</h2>
+    <p class="hint" style="margin:.4rem 0 .8rem">
+      Équipements de chaque farmhand. Les boosts actifs apparaissent aussi dans la section wearables ci-dessus.
+    </p>
+    <div class="farmhands-grid">
+      {% for fh in boost_analysis.active_farmhands %}
+      <div class="farmhand-card">
+        <div class="farmhand-header">
+          <strong>Farmhand {{ fh.id }}</strong>
+          {% set boost_count = fh.wearables | selectattr('boost_text') | list | length %}
+          {% if boost_count > 0 %}
+            <span class="badge badge--ok">{{ boost_count }} boost{{ 's' if boost_count > 1 else '' }}</span>
+          {% else %}
+            <span class="badge badge--muted">0 boost</span>
+          {% endif %}
+        </div>
+        {% if fh.wearables %}
+        <table class="data-table data-table--dense" style="margin-top:.4rem">
+          <thead><tr><th>Slot</th><th>Item</th><th>Boost</th></tr></thead>
+          <tbody>
+            {% for w in fh.wearables %}
+            <tr class="{% if w.boost_text %}row--boosted{% endif %}">
+              <td class="muted">{{ w.slot }}</td>
+              <td>{{ w.name }}</td>
+              <td>
+                {% if w.boost_text %}
+                  <span class="boost-text">{{ w.boost_text | replace('\n', ' · ') }}</span>
+                {% else %}
+                  <span class="muted val--dim">—</span>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+          <p class="empty-state" style="font-size:.82rem">Aucun équipement.</p>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
+
+  {# ── Boosts manquants (top valeur) ── #}
+  <section class="card" style="margin-top:1.5rem">
+    <h2>💡 Top boosts manquants (NFTs non possédés, triés par valeur)</h2>
+    <p class="hint" style="margin:.4rem 0 .8rem">
+      Ces NFTs apporteraient des boosts à ta ferme. Triés par floor price (les plus impactants/chers en premier).
+    </p>
+    <div class="table-scroll">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>NFT</th>
+          <th>Boost</th>
+          <th class="num">Floor price</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for nft in boost_analysis.missing_boosts %}
+        <tr>
+          <td><strong>{{ nft.name }}</strong></td>
+          <td><span class="boost-text">{{ nft.boost_text | replace('\n', ' · ') }}</span></td>
+          <td class="num">{{ "%.3f"|format(nft.floor) }} SFL</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </section>
+
+{% else %}
+  <p class="empty-state">Données de boost non disponibles.</p>
+{% endif %}
+</div>
+
+{# ════════════════════════════════════════════════════════════
+   TAB: RECOMMENDATIONS
+   ════════════════════════════════════════════════════════════ #}
+<div class="tab-panel active" id="tab-recommendations">
+  {% if recommendations %}
+    {% if recs_by_level.warning %}
+      <h3 class="rec-group-title rec-group-title--warning">⚠️ Avertissements</h3>
+      {% for rec in recs_by_level.warning %}
+        <div class="rec rec--warning">
+          <span class="rec-category">{{ rec.category }}</span>
+          {{ rec.message }}
+        </div>
+      {% endfor %}
+    {% endif %}
+
+    {% if recs_by_level.boost %}
+      <h3 class="rec-group-title rec-group-title--boost">🚀 Boosts disponibles</h3>
+      {% for rec in recs_by_level.boost %}
+        <div class="rec rec--boost">
+          <span class="rec-category">{{ rec.category }}</span>
+          {{ rec.message }}
+        </div>
+      {% endfor %}
+    {% endif %}
+
+    {% if recs_by_level.tip %}
+      <h3 class="rec-group-title rec-group-title--tip">💡 Conseils</h3>
+      {% for rec in recs_by_level.tip %}
+        <div class="rec rec--tip">
+          <span class="rec-category">{{ rec.category }}</span>
+          {{ rec.message }}
+        </div>
+      {% endfor %}
+    {% endif %}
+  {% else %}
+    <div class="alert alert-success">Ferme bien optimisée ! Aucune recommandation majeure.</div>
+  {% endif %}
+</div>
+
+{# ════════════════════════════════════════════════════════════
+   TAB: STOCK & RESTOCK
+   ════════════════════════════════════════════════════════════ #}
+<div class="tab-panel" id="tab-stock">
+{% set sa = stock_analysis %}
+{% set sm = sa.summary %}
+
+  {# ── Alert banner ── #}
+  {% if sm.recommendation %}
+  <div class="restock-alert restock-alert--{{ sm.recommendation }}">
+    {% if sm.recommendation == 'full' %}
+      ⚠️ <strong>Full Restock recommandé (20💎)</strong> — tu es en rupture de graines ET d'outils.
+      Le Full Restock économise {{ 15 + 10 - 20 }}💎 par rapport aux restocks séparés.
+    {% elif sm.recommendation == 'seeds' %}
+      ⚠️ <strong>Restock Graines recommandé (15💎)</strong> —
+      en rupture : {{ sm.empty_seeds | join(", ") }}.
+    {% elif sm.recommendation == 'tools' %}
+      ⚠️ <strong>Restock Outils recommandé (10💎)</strong> —
+      en rupture : {{ sm.empty_tools | join(", ") }}.
+    {% elif sm.recommendation == 'digging' %}
+      ⚠️ <strong>Restock Fouille recommandé (5💎)</strong> —
+      en rupture : {{ sm.empty_digging | join(", ") }}.
+    {% endif %}
+    {% if gem_value_sfl %}
+      <span class="muted"> (1💎 = {{ "%.4f"|format(gem_value_sfl) }} SFL)</span>
+    {% endif %}
+  </div>
+  {% else %}
+  <div class="restock-alert restock-alert--ok">
+    ✅ Tous tes stocks sont couverts par le restock gratuit quotidien. Pas besoin de gems pour l'instant.
+  </div>
+  {% endif %}
+
+  {# ── Restock gratuit quotidien + options payantes ── #}
+  <div class="detail-grid" style="grid-template-columns:1fr 1fr;margin-top:1.2rem">
+
+    {# Free daily ship #}
+    <section class="card">
+      <h2>⛵ Restock gratuit quotidien (navire)</h2>
+      <p class="hint" style="margin:.3rem 0 .7rem">
+        Un petit navire passe chaque jour et ajoute gratuitement ces items à ton stock
+        (sans dépasser la limite du shop).
+      </p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:.5rem 1rem">
+        <div>
+          <h3 class="section-sub-title">🌱 Graines</h3>
+          <table class="data-table data-table--dense">
+            <tbody>
+              {% for seed, qty in [
+                ("Sunflower Seed",100),("Potato Seed",50),("Rhubarb Seed",50),
+                ("Pumpkin Seed",30),("Zucchini Seed",30),
+                ("Carrot Seed",20),("Yam Seed",20),("Cabbage Seed",20),
+                ("Broccoli Seed",20),("Soybean Seed",20),("Beetroot Seed",20),
+                ("Pepper Seed",20),("Cauliflower Seed",20),("Parsnip Seed",10)
+              ] %}
+              <tr><td>{{ seed }}</td><td class="num">+{{ qty }}/j</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <div>
+          <h3 class="section-sub-title">🪓 Outils</h3>
+          <table class="data-table data-table--dense">
+            <tbody>
+              {% for tool, qty in [
+                ("Axe",50),("Pickaxe",15),("Stone Pickaxe",5),
+                ("Iron Pickaxe",1),("Rod",10),("Sand Shovel",5)
+              ] %}
+              <tr><td>{{ tool }}</td><td class="num">+{{ qty }}/j</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    {# Paid restock options #}
+    <section class="card">
+      <h2>💎 Options de restock payant</h2>
+      <p class="hint" style="margin:.3rem 0 .7rem">
+        Le restock n'est disponible que si au moins 1 item du shop est épuisé.
+      </p>
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Option</th>
+            <th class="num">Coût</th>
+            {% if gem_value_sfl %}<th class="num">En SFL</th>{% endif %}
+            <th>Ce que ça couvre</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for opt in sa.restock_options %}
+          <tr class="{% if opt.scope == sm.recommendation %}row--highlighted{% endif %}{% if opt.get('best_value') %} row--best-value{% endif %}">
+            <td>
+              <strong>{{ opt.label }}</strong>
+              {% if opt.get('best_value') %}
+                <span class="badge" style="background:#f5a623;color:#000;font-size:.72rem">Meilleur rapport</span>
+              {% endif %}
+            </td>
+            <td class="num"><strong>{{ opt.gems }}💎</strong></td>
+            {% if gem_value_sfl %}
+            <td class="num">{{ "%.3f"|format(opt.sfl) if opt.sfl else "—" }} SFL</td>
+            {% endif %}
+            <td class="muted">{{ opt.note }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </section>
+
+  </div>
+
+  {# ── Current stock status ── #}
+  <div class="detail-grid" style="grid-template-columns:1fr 1fr;margin-top:0">
+
+    <section class="card">
+      <h2>🌱 Stock de graines actuel</h2>
+      <div class="table-scroll">
+      <table class="data-table data-table--dense">
+        <thead>
+          <tr>
+            <th>Graine</th>
+            <th class="num">Stock</th>
+            <th class="num">Gratuit/j</th>
+            <th class="num">Jours couverts</th>
+            <th>État</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for s in sa.seeds %}
+          <tr class="stock-row--{{ s.status }}">
+            <td>{{ s.name }}{% if s.crop %} <span class="muted">({{ s.crop }})</span>{% endif %}</td>
+            <td class="num {% if s.current == 0 %}val--neg{% elif s.status == 'critical' %}val--ok{% endif %}">
+              {{ s.current }}
+            </td>
+            <td class="num muted">{% if s.daily_free %}+{{ s.daily_free }}{% else %}—{% endif %}</td>
+            <td class="num">
+              {% if s.days_covered is not none %}{{ s.days_covered }}j
+              {% elif s.current > 0 %}∞{% else %}—{% endif %}
+            </td>
+            <td>
+              {% if s.status == 'empty' %}
+                <span class="stock-badge stock-badge--empty">🔴 Vide</span>
+              {% elif s.status == 'critical' %}
+                <span class="stock-badge stock-badge--critical">⚠️ Critique</span>
+              {% elif s.status == 'low' %}
+                <span class="stock-badge stock-badge--low">🟡 Bas</span>
+              {% else %}
+                <span class="stock-badge stock-badge--ok">✅ OK</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>🪓 Stock d'outils actuel</h2>
+      <div class="table-scroll">
+      <table class="data-table data-table--dense">
+        <thead>
+          <tr>
+            <th>Outil</th>
+            <th class="num">Stock</th>
+            <th class="num">Gratuit/j</th>
+            <th class="num">Jours couverts</th>
+            <th>Shop</th>
+            <th>État</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for t in sa.tools %}
+          <tr class="stock-row--{{ t.status }}">
+            <td>{{ t.name }}</td>
+            <td class="num {% if t.current == 0 %}val--neg{% elif t.status == 'critical' %}val--ok{% endif %}">
+              {{ t.current }}
+            </td>
+            <td class="num muted">{% if t.daily_free %}+{{ t.daily_free }}{% else %}—{% endif %}</td>
+            <td class="num">
+              {% if t.days_covered is not none %}{{ t.days_covered }}j
+              {% elif t.current > 0 %}∞{% else %}—{% endif %}
+            </td>
+            <td class="muted">{{ t.shop }}</td>
+            <td>
+              {% if t.status == 'empty' %}
+                <span class="stock-badge stock-badge--empty">🔴 Vide</span>
+              {% elif t.status == 'critical' %}
+                <span class="stock-badge stock-badge--critical">⚠️ Critique</span>
+              {% elif t.status == 'low' %}
+                <span class="stock-badge stock-badge--low">🟡 Bas</span>
+              {% else %}
+                <span class="stock-badge stock-badge--ok">✅ OK</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+    </section>
+
+  </div>
+
+  {# ── Keys & Chests ── #}
+  <div class="detail-grid" style="margin-top:0">
+
+    <section class="card">
+      <h2>🗝️ Clés & Coffres</h2>
+      <table class="data-table" style="margin-top:.6rem">
+        <thead>
+          <tr><th>Clé</th><th class="num">Qté</th><th>Coffre débloqué</th><th>Sources principales</th></tr>
+        </thead>
+        <tbody>
+          {% for k in sa.chest_keys %}
+          <tr class="{% if k.qty > 0 %}row--owned{% endif %}">
+            <td>
+              <span class="chest-key chest-key--{{ k.color }}">{{ k.name }}</span>
+            </td>
+            <td class="num">
+              {% if k.qty > 0 %}
+                <strong class="val--pos">{{ k.qty }} ✓</strong>
+              {% else %}
+                <span class="muted">0</span>
+              {% endif %}
+            </td>
+            <td><strong>{{ k.chest }}</strong></td>
+            <td class="muted" style="font-size:.8rem">{{ k.sources | join(" · ") }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>📬 Coffre Quotidien — Bonus</h2>
+      <p class="hint" style="margin:.3rem 0 .7rem">
+        Connecte-toi chaque jour pour ouvrir ton coffre. Le <strong>Power Hour</strong> est le bonus
+        le plus précieux — il donne <strong>−50% durée de pousse + +0.2 rendement pendant 1h</strong>.
+        Réclame-le juste avant une session de jeu active pour maximiser l'impact.
+      </p>
+      <table class="data-table data-table--dense">
+        <thead><tr><th>Bonus</th><th>Description</th></tr></thead>
+        <tbody>
+          {% for b in sa.daily_bonuses %}
+          <tr {% if b.name == 'Power Hour' %}class="power-hour-row"{% endif %}>
+            <td><strong>{{ b.name }}</strong></td>
+            <td class="muted">{{ b.desc }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <div class="power-hour-tip">
+        ⚡ <strong>Power Hour :</strong> 50% réduction grow time pendant 1h.
+        Combiné à tes boosts actuels (−{{ speed_reduction_pct }}%), ça donne
+        <strong>−{{ [speed_reduction_pct + 50, 95] | min }}%</strong> total pendant cette heure.
+        {% if profitability.crops[0].grow_time_s is defined %}
+          Exemple sur {{ profitability.crops[0].name }} :
+          {{ profitability.crops[0].grow_time_s }}s →
+          {{ (profitability.crops[0].grow_time_s * (1 - ([speed_reduction_pct + 50, 95]|min) / 100)) | int }}s effectif.
+        {% endif %}
+      </div>
+    </section>
+
+  </div>
+
+</div>
+
+{# ════════════════════════════════════════════════════════════
+   TAB: DELIVERIES
+   ════════════════════════════════════════════════════════════ #}
+<div class="tab-panel" id="tab-deliveries">
+{% if analysis.deliveries %}
+
+  {# ── Summary bar ── #}
+  {% set ready_orders  = analysis.deliveries | selectattr("is_ready")     | list %}
+  {% set can_do        = analysis.deliveries | selectattr("can_fulfill")   | list %}
+  {% set total_coins   = analysis.deliveries | sum(attribute="reward_coins") %}
+  {% set total_sfl     = analysis.deliveries | sum(attribute="reward_sfl") %}
+  <div class="p2p-source-bar" style="flex-wrap:wrap;gap:.5rem .8rem">
+    <span>📦 <strong>{{ analysis.deliveries | length }}</strong> commandes au total</span>
+    <span>✅ <strong>{{ ready_orders | length }}</strong> disponibles maintenant</span>
+    <span>🎯 <strong>{{ can_do | length }}</strong> réalisables avec ton inventaire</span>
+    <span>💰 Récompenses totales :
+      {% if total_sfl > 0 %}<strong>{{ "%.2f"|format(total_sfl) }} SFL</strong>{% endif %}
+      {% if total_coins > 0 %}
+        {% if total_sfl > 0 %}&nbsp;+&nbsp;{% endif %}
+        <strong>{{ total_coins }} coins</strong>
+        <span class="muted">(≈ {{ "%.2f"|format(total_coins / 160) }} FLOWER)</span>
+      {% endif %}
+    </span>
+  </div>
+
+  <div class="table-scroll" style="margin-top:1rem">
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>NPC</th>
+        <th>Items requis</th>
+        <th class="num">Récompense</th>
+        <th>Statut</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for order in analysis.deliveries %}
+      <tr class="{% if order.can_fulfill %}delivery--fulfillable{% elif order.is_ready %}delivery--ready{% else %}delivery--pending{% endif %}">
+        <td>
+          <strong>{{ order.from | title }}</strong>
+          {% if order.can_fulfill %}
+            <span class="badge" style="background:var(--color-gold);color:#000">✓ Réalisable</span>
+          {% endif %}
+        </td>
+        <td>
+          {% for item, qty in order.required.items() %}
+          <span class="item-tag">{{ item }} × {{ qty }}</span>
+          {% endfor %}
+        </td>
+        <td class="num">
+          {% if order.reward_sfl > 0 %}
+            <span class="val--pos"><strong>{{ "%.2f"|format(order.reward_sfl) }} SFL</strong></span>
+          {% endif %}
+          {% if order.reward_coins > 0 %}
+            <span class="reward-coins">🪙 <strong>{{ order.reward_coins }}</strong> coins
+              <span class="sub-val">(≈ {{ "%.2f"|format(order.reward_coins / 160) }} FLOWER)</span>
+            </span>
+          {% endif %}
+        </td>
+        <td>
+          {% if order.can_fulfill %}
+            <span class="verdict verdict--good">✅ Prêt</span>
+          {% elif order.is_ready %}
+            <span class="verdict verdict--ok">🟡 Dispo</span>
+          {% else %}
+            <span class="verdict verdict--poor">⏳ En attente</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+
+  <p class="hint" style="margin-top:.8rem">
+    160 coins = 1 FLOWER au meilleur taux d'échange.
+    Les livraisons "Réalisables" utilisent ton inventaire actuel sans achat supplémentaire.
+  </p>
+
+{% else %}
+  <p class="empty-state">Aucune commande de livraison active sur cette ferme.</p>
+{% endif %}
+</div>
+
+{# ════════════════════════════════════════════════════════════
+   TAB: ANIMALS
+   ════════════════════════════════════════════════════════════ #}
+<div class="tab-panel" id="tab-animals">
+  {% if analysis.animals %}
+    <div class="detail-grid">
+      {% for atype, data in analysis.animals.items() %}
+      <div class="card">
+        <h2>
+          {% if atype == 'Chicken' %}🐔{% elif atype == 'Cow' %}🐄{% elif atype == 'Sheep' %}🐑{% else %}🐾{% endif %}
+          {{ atype }}s
+          <span class="badge">{{ data.count }}</span>
+          <span class="badge badge--island">Niv. {{ data.level }}</span>
+        </h2>
+        <table class="data-table" style="margin-top:.6rem">
+          <thead><tr><th>État</th><th class="num">Nombre</th></tr></thead>
+          <tbody>
+            {% for state, count in data.states.items() | sort %}
+            <tr>
+              <td>
+                {% if state == 'idle' %}😴 Idle
+                {% elif state == 'sick' %}🤒 Malade
+                {% elif state == 'happy' %}😊 Heureux
+                {% elif state == 'ready' %}✅ Prêt
+                {% else %}{{ state | title }}
+                {% endif %}
+              </td>
+              <td class="num">{{ count }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p class="empty-state">Aucun animal détecté sur cette ferme.</p>
+  {% endif %}
+</div>
+
+{# ════════════════════════════════════════════════════════════
+   TAB: CROPS & RESOURCES
+   ════════════════════════════════════════════════════════════ #}
+<div class="tab-panel" id="tab-crops">
+  <div class="detail-grid">
+
+    <div class="card">
+      <h2>🌱 Parcelles de culture</h2>
+      <table class="data-table" style="margin-top:.6rem">
+        <tr><td>✅ Prêtes à récolter</td><td class="num">{{ analysis.crops.ready }}</td></tr>
+        <tr><td>🌿 En croissance</td><td class="num">{{ analysis.crops.growing }}</td></tr>
+        <tr><td>⬜ Vides</td><td class="num">{{ analysis.crops.empty }}</td></tr>
+        <tr style="font-weight:600"><td>Total</td><td class="num">{{ analysis.crops.ready + analysis.crops.growing + analysis.crops.empty }}</td></tr>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2>🌳 Ressources sur la ferme</h2>
+      {% if analysis.resources %}
+      <table class="data-table" style="margin-top:.6rem">
+        {% set icons = {'trees':'🌲','stones':'🪨','iron':'⚙️','gold':'🥇','crimstones':'💎','sunstones':'☀️','fruitPatches':'🍎','flowers':'🌸','beehives':'🍯','mushrooms':'🍄'} %}
+        {% for key, count in analysis.resources.items() %}
+          {% if count > 0 %}
+          <tr>
+            <td>{{ icons.get(key, '▪️') }} {{ key | replace('Patches','') | replace('stones','Stones') | title }}</td>
+            <td class="num">{{ count }}</td>
+          </tr>
+          {% endif %}
+        {% endfor %}
+      </table>
+      {% else %}
+        <p class="empty-state">Aucun nœud de ressource trouvé.</p>
+      {% endif %}
+    </div>
+
+  </div>
+</div>
+
+{# ════════════════════════════════════════════════════════════
+   TAB: BUILDINGS & NFTS
+   ════════════════════════════════════════════════════════════ #}
+<div class="tab-panel" id="tab-buildings">
+  <div class="detail-grid">
+
+    <div class="card">
+      <h2>🏗️ Bâtiments</h2>
+      {% if analysis.buildings %}
+      <table class="data-table" style="margin-top:.6rem">
+        {% for name, count in analysis.buildings.items() | sort %}
+        <tr><td>{{ name }}</td><td class="num">× {{ count }}</td></tr>
+        {% endfor %}
+      </table>
+      {% else %}
+        <p class="empty-state">Aucun bâtiment trouvé.</p>
+      {% endif %}
+    </div>
+
+    <div class="card">
+      <h2>🏆 Collectibles (NFTs posés)</h2>
+      {% if analysis.collectibles %}
+      <table class="data-table" style="margin-top:.6rem">
+        {% for name, count in analysis.collectibles.items() | sort %}
+        <tr><td>{{ name }}</td><td class="num">× {{ count }}</td></tr>
+        {% endfor %}
+      </table>
+      {% else %}
+        <p class="empty-state">Aucun collectible posé sur la ferme.</p>
+      {% endif %}
+    </div>
+
+  </div>
+</div>
+
+{# ════════════════════════════════════════════════════════════
+   TAB: INVENTORY
+   ════════════════════════════════════════════════════════════ #}
+<div class="tab-panel" id="tab-inventory">
+  {% if analysis.inventory_summary %}
+  <div class="inv-grid">
+    {% set group_icons = {
+      'SFL / Tokens': '💰',
+      'Crops': '🌾',
+      'Seeds': '🌱',
+      'Raw Materials': '⛏️',
+      'Food': '🍳',
+      'Other': '📦'
+    } %}
+    {% for group_name, items in analysis.inventory_summary.items() %}
+    <div class="card inv-group">
+      <h3>{{ group_icons.get(group_name, '📦') }} {{ group_name }}</h3>
+      <table class="data-table">
+        {% for item, qty in items.items() | sort %}
+        <tr>
+          <td>{{ item }}</td>
+          <td class="num">{% if qty == qty | int %}{{ qty | int }}{% else %}{{ "%.2f" | format(qty) }}{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </table>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+    <p class="empty-state">Inventaire vide.</p>
+  {% endif %}
+</div>
+
+{# ════════════════════════════════════════════════════════════
+   TAB: BUMPKIN
+   ════════════════════════════════════════════════════════════ #}
+<div class="tab-panel" id="tab-bumpkin">
+  {% if analysis.bumpkin %}
+  <div class="detail-grid">
+
+    <div class="card">
+      <h2>🧑‍🌾 Identité</h2>
+      <table class="data-table" style="margin-top:.6rem">
+        <tr><td>ID</td><td>#{{ analysis.bumpkin.id }}</td></tr>
+        <tr><td>Expérience</td><td>{{ analysis.bumpkin.experience | int }} XP</td></tr>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2>⚡ Compétences</h2>
+      {% if analysis.bumpkin.skills %}
+        <div style="margin-top:.5rem">
+          {% for skill, level in analysis.bumpkin.skills.items() %}
+            <span class="tag">{{ skill }} <strong>{{ level }}</strong></span>
+          {% endfor %}
+        </div>
+      {% else %}
+        <p class="empty-state">Aucune compétence allouée.</p>
+      {% endif %}
+    </div>
+
+    {% if analysis.bumpkin.activity %}
+    <div class="card">
+      <h2>📊 Top Activités</h2>
+      <table class="data-table" style="margin-top:.6rem">
+        <thead><tr><th>Activité</th><th class="num">Fois</th></tr></thead>
+        <tbody>
+          {% for act in analysis.bumpkin.activity %}
+          <tr>
+            <td>{{ act.name }}</td>
+            <td class="num">{{ act.count }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    {% if analysis.bumpkin.equipped %}
+    <div class="card">
+      <h2>👕 Équipement</h2>
+      <table class="data-table" style="margin-top:.6rem">
+        {% for slot, item in analysis.bumpkin.equipped.items() | sort %}
+        <tr><td>{{ slot | title }}</td><td>{{ item }}</td></tr>
+        {% endfor %}
+      </table>
+    </div>
+    {% endif %}
+
+  </div>
+  {% else %}
+    <p class="empty-state">Aucun Bumpkin lié à cette ferme.</p>
+  {% endif %}
+</div>
+
+{# ════════════════════════════════════════════════════════════
+   TAB: RAW API
+   ════════════════════════════════════════════════════════════ #}
+<div class="tab-panel" id="tab-rawapi">
+  <div class="p2p-source-bar" style="margin-bottom:1rem">
+    <span>Réponses brutes des APIs — utile pour vérifier les données reçues.</span>
+    <span>|</span>
+    <span>Farm ID : <strong>{{ farm_id }}</strong></span>
+  </div>
+
+  {# ── Search box ── #}
+  <div style="margin-bottom:1rem">
+    <input id="rawapi-search" type="text" placeholder="Filtrer… (ex: farmHands, equipped, boosts)"
+           style="width:100%;max-width:500px;padding:.45rem .7rem;border:1px solid var(--border);border-radius:6px;font-family:monospace;font-size:.85rem">
+  </div>
+
+  {# ── Section tabs ── #}
+  <div class="rawapi-tabs">
+    <button class="rawapi-tab active" data-src="farm">🌾 Farm API (SFL)</button>
+    <button class="rawapi-tab" data-src="prices">💰 Prix P2P (SFL.world)</button>
+    <button class="rawapi-tab" data-src="exchange">💎 Exchange (SFL.world)</button>
+    <button class="rawapi-tab" data-src="land">📊 Land data (SFL.world)</button>
+  </div>
+
+  <div class="rawapi-panels">
+    <div class="rawapi-panel active" id="rawapi-farm">
+      <div class="rawapi-toolbar">
+        <span class="rawapi-size">{{ raw_farm_json | length | filesizeformat }}</span>
+        <button class="btn-copy" onclick="copyRaw('rawapi-farm-pre')">📋 Copier</button>
+      </div>
+      <pre id="rawapi-farm-pre" class="rawapi-pre">{{ raw_farm_json }}</pre>
+    </div>
+    <div class="rawapi-panel" id="rawapi-prices">
+      <div class="rawapi-toolbar">
+        <span class="rawapi-size">{{ raw_prices_json | length | filesizeformat }}</span>
+        <button class="btn-copy" onclick="copyRaw('rawapi-prices-pre')">📋 Copier</button>
+      </div>
+      <pre id="rawapi-prices-pre" class="rawapi-pre">{{ raw_prices_json }}</pre>
+    </div>
+    <div class="rawapi-panel" id="rawapi-exchange">
+      <div class="rawapi-toolbar">
+        <button class="btn-copy" onclick="copyRaw('rawapi-exchange-pre')">📋 Copier</button>
+      </div>
+      <pre id="rawapi-exchange-pre" class="rawapi-pre">{{ raw_exchange_json }}</pre>
+    </div>
+    <div class="rawapi-panel" id="rawapi-land">
+      <div class="rawapi-toolbar">
+        <button class="btn-copy" onclick="copyRaw('rawapi-land-pre')">📋 Copier</button>
+      </div>
+      <pre id="rawapi-land-pre" class="rawapi-pre">{{ raw_land_json }}</pre>
+    </div>
+  </div>
+</div>
+
+{# ── Tab JS (vanilla, no framework) ── #}
+<script>
+  document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+    });
+  });
+
+  // ── Raw API sub-tabs ──
+  document.querySelectorAll('.rawapi-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.rawapi-tab').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.rawapi-panel').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('rawapi-' + btn.dataset.src).classList.add('active');
+    });
+  });
+
+  // ── Raw API search/filter ──
+  document.getElementById('rawapi-search').addEventListener('input', function() {
+    const q = this.value.trim().toLowerCase();
+    document.querySelectorAll('.rawapi-pre').forEach(pre => {
+      if (!q) { pre.innerHTML = pre.textContent; return; }
+      const text = pre.textContent;
+      const escaped = text.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const re = new RegExp('(' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi');
+      pre.innerHTML = escaped.replace(re, '<mark>$1</mark>');
+    });
+  });
+
+  // ── Copy to clipboard ──
+  function copyRaw(id) {
+    const text = document.getElementById(id).textContent;
+    navigator.clipboard.writeText(text).then(() => {
+      const btn = event.target;
+      btn.textContent = '✅ Copié';
+      setTimeout(() => btn.textContent = '📋 Copier', 1500);
+    });
+  }
+</script>
+
+{% endblock %}
